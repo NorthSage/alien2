@@ -430,9 +430,10 @@ bool EngineWorker::isSimulationRunning() const
 
 CollectionDescription EngineWorker::getPreviewData()
 {
-    EngineWorkerGuard access(this);
-
+    // Preview operations now use internal CUDA stream management in SimulationCudaFacade
+    // This allows concurrent execution without blocking the main simulation thread
     auto preview = _simulationCudaFacade->getPreviewData();
+    
     ExitScopeGuard guard([&preview]() { _CollectionTOProvider::destroyUnmanagedDataTO(preview); });
 
     return DescriptionConverterService::get().convertTOtoDescription(preview);
@@ -440,8 +441,8 @@ CollectionDescription EngineWorker::getPreviewData()
 
 void EngineWorker::setPreviewData(CollectionDescription const& data)
 {
-    EngineWorkerGuard access(this);
-
+    // Preview operations now use internal CUDA stream management in SimulationCudaFacade
+    // This allows concurrent execution without blocking the main simulation thread
     auto dataTO = DescriptionConverterService::get().convertDescriptionToTO(data);
 
     _simulationCudaFacade->newPreview(dataTO);
@@ -449,13 +450,15 @@ void EngineWorker::setPreviewData(CollectionDescription const& data)
 
 void EngineWorker::calcTimestepsForPreview(std::chrono::milliseconds const& duration)
 {
-    EngineWorkerGuard access(this);
-
+    // Preview operations now use internal CUDA stream management in SimulationCudaFacade
+    // This allows concurrent execution without blocking the main simulation thread
     _simulationCudaFacade->calcTimestepsForPreview(duration);
 }
 
 uint64_t EngineWorker::getCurrentTimestepForPreview()
 {
+    // Simple data read - no synchronization needed
+    // Preview timestep is managed internally by SimulationCudaFacade
     return _simulationCudaFacade->getCurrentTimestepForPreview();
 }
 

@@ -98,6 +98,10 @@ _SimulationCudaFacade::_SimulationCudaFacade(uint64_t timestep, SettingsForSimul
 
     auto memory = CudaMemoryManager::getInstance().getSizeOfAcquiredMemory();
     log(Priority::Important, std::to_string(memory / (1024 * 1024)) + " MB GPU memory used");
+
+    // Create dedicated CUDA stream for preview operations
+    // This enables preview operations to run concurrently with main simulation
+    CHECK_FOR_CUDA_ERROR(cudaStreamCreate(&_previewStream));
 }
 
 _SimulationCudaFacade::~_SimulationCudaFacade()
@@ -117,6 +121,11 @@ _SimulationCudaFacade::~_SimulationCudaFacade()
 
     _cudaCollectionTOProvider.reset();
     _collectionTOProvider.reset();
+
+    // Cleanup preview CUDA stream
+    if (_previewStream) {
+        CHECK_FOR_CUDA_ERROR(cudaStreamDestroy(_previewStream));
+    }
 
     CHECK_FOR_CUDA_ERROR(cudaDeviceReset());
     log(Priority::Important, "simulation closed");
@@ -549,16 +558,22 @@ void _SimulationCudaFacade::initPreviewData()
 
 void _SimulationCudaFacade::newPreview(CollectionTO const& dataTO)
 {
+    // Use internal preview stream for concurrent operations
+    // This allows preview operations to run without blocking main simulation
     auto cudaDataTO = _cudaCollectionTOProvider->provideDataTO(dataTO.capacities);
     copyDataTOtoGpu(cudaDataTO, dataTO);
 
-    _dataAccessKernels->clearData(_settings.cudaSettings, *_cudaPreviewData);
-    _dataAccessKernels->addData(_settings.cudaSettings, *_cudaPreviewData, cudaDataTO, false);
-    syncAndCheck();
+    _dataAccessKernels->clearData(_settings.cudaSettings, *_cudaPreviewData, _previewStream);
+    _dataAccessKernels->addData(_settings.cudaSettings, *_cudaPreviewData, cudaDataTO, false, _previewStream);
+    
+    // Use internal stream for synchronization
+    syncAndCheck(_previewStream);
 }
 
 void _SimulationCudaFacade::calcTimestepsForPreview(std::chrono::milliseconds const& duration)
 {
+    // Use internal preview stream for concurrent computation
+    // This allows preview simulation to run without blocking main simulation
     
     CHECK_FOR_CUDA_ERROR(cudaMemcpyToSymbol(
         cudaSimulationParameters, &_settingsForPreview.simulationParameters, sizeof(SimulationParameters), 0, cudaMemcpyHostToDevice));
@@ -566,8 +581,10 @@ void _SimulationCudaFacade::calcTimestepsForPreview(std::chrono::milliseconds co
     auto startTimepoint = std::chrono::steady_clock::now();
     while (std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - startTimepoint) < duration) {
 
-        _simulationKernels->calcTimestepForPreview(_settingsForPreview, *_cudaPreviewData, *_cudaPreviewStatistics);
-        syncAndCheck();
+        _simulationKernels->calcTimestepForPreview(_settingsForPreview, *_cudaPreviewData, *_cudaPreviewStatistics, _previewStream);
+        
+        // Use internal stream for synchronization
+        syncAndCheck(_previewStream);
 
         ++_cudaPreviewData->timestep;
     }
@@ -583,10 +600,14 @@ uint64_t _SimulationCudaFacade::getCurrentTimestepForPreview()
 
 CollectionTO _SimulationCudaFacade::getPreviewData()
 {
+    // Use internal preview stream for concurrent data retrieval  
+    // This allows preview operations to run without blocking main simulation
     auto cudaDataTO = _cudaCollectionTOProvider->provideDataTO(PreviewCapacityTO);
     _dataAccessKernels->getData(
-        _settings.cudaSettings, *_cudaPreviewData, {-10, -10}, {_settingsForPreview.worldSizeX + 10, _settingsForPreview.worldSizeY + 10}, cudaDataTO);
-    syncAndCheck();
+        _settings.cudaSettings, *_cudaPreviewData, {-10, -10}, {_settingsForPreview.worldSizeX + 10, _settingsForPreview.worldSizeY + 10}, cudaDataTO, _previewStream);
+    
+    // Use internal stream for synchronization
+    syncAndCheck(_previewStream);
 
     auto dataTO = _collectionTOProvider->provideNewUnmanagedDataTO(cudaDataTO.capacities);
     copyDataTOtoHost(dataTO, cudaDataTO);
@@ -711,6 +732,19 @@ void _SimulationCudaFacade::syncAndCheck()
 {
     cudaDeviceSynchronize();
     CHECK_FOR_CUDA_ERROR(cudaGetLastError());
+}
+
+void _SimulationCudaFacade::syncAndCheck(cudaStream_t stream)
+{
+    // Stream-aware synchronization for concurrent operations
+    // If stream is 0 (default), falls back to device-wide synchronization
+    // Otherwise, synchronizes only the specified stream
+    if (stream == 0) {
+        syncAndCheck();
+    } else {
+        cudaStreamSynchronize(stream);
+        CHECK_FOR_CUDA_ERROR(cudaGetLastError());
+    }
 }
 
 void _SimulationCudaFacade::copyDataTOtoGpu(CollectionTO const& cudaDataTO, CollectionTO const& dataTO)

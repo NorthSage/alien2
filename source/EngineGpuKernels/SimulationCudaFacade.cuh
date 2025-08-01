@@ -117,6 +117,7 @@ private:
     void initCuda();
 
     void syncAndCheck();
+    void syncAndCheck(cudaStream_t stream);
     void copyDataTOtoGpu(CollectionTO const& cudaDataTO, CollectionTO const& dataTO);
     void copyDataTOtoHost(CollectionTO const& dataTO, CollectionTO const& cudaDataTO);
     void automaticResizeArrays();
@@ -150,6 +151,10 @@ private:
     std::shared_ptr<SimulationStatistics> _cudaSimulationStatistics;
     std::shared_ptr<SimulationStatistics> _cudaPreviewStatistics;
     MaxAgeBalancer _maxAgeBalancer;
+
+    // CUDA stream for preview operations - managed internally to enable concurrency
+    // This dedicated stream allows preview operations to run without blocking main simulation
+    cudaStream_t _previewStream = 0;
 
     SimulationKernelsService _simulationKernels;
     DataAccessKernelsService _dataAccessKernels;
